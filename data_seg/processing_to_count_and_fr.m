@@ -59,8 +59,8 @@ addpath(genpath(fullfile('.', 'expo_tools')));
 addpath(genpath(fullfile('.', 'utils')));
 
 %% ----------------------- User parameters -----------------------
-root_folder = 'I:\np_data';
-runName = 'RafiL001p0120';
+root_folder = 'I:\MC_np_data';
+runName = 'RafiL001p0094';
 runind = 1;          % run index after -g
 probes = [0,1];      % probe indices after -prb
 
@@ -74,13 +74,13 @@ run_specs(1).stim_tag = '[RFG_coarse2dg_99_4_150isi]';
 run_specs(1).analysis_window = [0 0.15];
 run_specs(1).bin_size = 0.15;
 
-run_specs(2).stim_tag = '[dir12_gpl_2_200isi_fixedphase]';
+run_specs(2).stim_tag = '[dir12_gpl_2_200isi]';
 run_specs(2).analysis_window = [0 0.2];
 run_specs(2).bin_size = 0.2;
 
-run_specs(3).stim_tag = '_2[Gpl2_2c_2sz_400_2_200isi]';
-run_specs(3).analysis_window = [0 0.4];
-run_specs(3).bin_size = 0.02;
+run_specs(3).stim_tag = '[MC_200_3_200isi_frame_hsp]';
+run_specs(3).analysis_window = [0 0.25];
+run_specs(3).bin_size = 0.01;
 
 %% ----------------------- Build shared session paths -----------------------
 run_g = sprintf('%s_g%d', runName, runind);
@@ -525,6 +525,15 @@ function out = process_one_run(this_run_trials, this_run_metrics, analysis_windo
     out.demean_count_within_t_and_condition = ...
         demean_count_within_t_and_condition;
     out.demean_pooledsd_within_condition = demean_pooledsd_within_condition_data;
+
+    out.z_fr_within_trial = z_within_trial./ bin_size;
+    out.z_fr_within_condition = z_within_condition./ bin_size;
+    out.z_fr_across_conditions = z_across_conditions./ bin_size;
+
+    out.demean_fr_within_t_and_condition = ...
+        demean_count_within_t_and_condition./ bin_size;
+    out.demean_fr_pooledsd_within_condition = demean_pooledsd_within_condition_data./ bin_size;
+
 end
 
 function [unit_depth_um, unit_channel] = align_unit_meta_to_unit_ids(unit_ids, unit_meta, stim_tag)
