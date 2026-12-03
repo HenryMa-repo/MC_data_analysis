@@ -22,6 +22,7 @@
 % .unit_channel               % NEW: aligned to unit_ids
 % .analysis_window
 % .bin_size
+% .gaussian_sigma_ms
 % .bin_edges
 % .bin_centers
 % .condition_fields
@@ -36,6 +37,13 @@
 % .demean_fr_within_trial
 % .demean_count_within_t_and_condition
 % .demean_pooledsd_within_condition
+% .raw_count_sqrt                         % square root of each raw count
+% .raw_sqrt_smoothfr                      % square root of smoothed rate, sqrt(Hz)
+% .z_sqrt_smoothfr_within_trial
+% .z_sqrt_smoothfr_within_condition
+% .z_sqrt_smoothfr_across_conditions
+% .demean_sqrt_smoothfr_within_trial
+% .demean_sqrt_smoothfr_within_t_and_condition
 %
 % Notes:
 % 1. All major data arrays are stored as:
@@ -63,6 +71,7 @@ root_folder = 'I:\MC_np_data';
 runName = 'RafiL001p0094';
 runind = 1;          % run index after -g
 probes = [0,1];      % probe indices after -prb
+gaussian_sigma_ms = 25;  % Standard deviation of the temporal Gaussian, in ms
 
 % -------------------------------------------------------------------------
 % One entry per requested run.
@@ -81,6 +90,9 @@ run_specs(2).bin_size = 0.2;
 run_specs(3).stim_tag = '[MC_200_3_200isi_frame_hsp]';
 run_specs(3).analysis_window = [0 0.25];
 run_specs(3).bin_size = 0.01;
+
+validateattributes(gaussian_sigma_ms, {'numeric'}, ...
+    {'real', 'scalar', 'finite', 'positive'}, mfilename, 'gaussian_sigma_ms');
 
 %% ----------------------- Build shared session paths -----------------------
 run_g = sprintf('%s_g%d', runName, runind);
@@ -207,15 +219,20 @@ for ip = 1:numel(probes)
                     this_run_trials, this_run_metrics, ...
                     analysis_window, bin_size, ...
                     prestim_t, poststim_t, run_idx, wanted_tag, ...
-                    unit_meta);
+                    unit_meta, gaussian_sigma_ms);
             end
 
             %% ----------------------- Save output -----------------------
-            save(fullfile(ksDir, 'bined_data_allruns.mat'), ...
-                'bined_data_allruns');
+            output_file = fullfile(ksDir, 'bined_data_allruns.mat');
+            result_info = whos('bined_data_allruns');
+            if result_info.bytes >= 2^31
+                save(output_file, 'bined_data_allruns', '-v7.3');
+            else
+                save(output_file, 'bined_data_allruns');
+            end
 
             fprintf('Saved:\n');
-            fprintf('  %s\n', fullfile(ksDir, 'bined_data_allruns.mat'));
+            fprintf('  %s\n', output_file);
 
         catch ME
             fprintf(2, 'Error in probe %d, ksDir %s\n', thisProbe, ksDir);
@@ -390,7 +407,7 @@ function x = table_column_to_numeric(T, colname)
     x = x(:);
 end
 
-function out = process_one_run(this_run_trials, this_run_metrics, analysis_window, bin_size, prestim_t, poststim_t, run_idx, stim_tag, unit_meta)
+function out = process_one_run(this_run_trials, this_run_metrics, analysis_window, bin_size, prestim_t, poststim_t, run_idx, stim_tag, unit_meta, gaussian_sigma_ms)
 %% =========================================================================
 % process_one_run
 %
@@ -506,6 +523,7 @@ function out = process_one_run(this_run_trials, this_run_metrics, analysis_windo
 
     out.analysis_window = analysis_window;
     out.bin_size = bin_size;
+    out.gaussian_sigma_ms = gaussian_sigma_ms;
     out.bin_edges = bin_edges;
     out.bin_centers = bin_centers;
 
@@ -526,14 +544,51 @@ function out = process_one_run(this_run_trials, this_run_metrics, analysis_windo
         demean_count_within_t_and_condition;
     out.demean_pooledsd_within_condition = demean_pooledsd_within_condition_data;
 
-    out.z_fr_within_trial = z_within_trial./ bin_size;
-    out.z_fr_within_condition = z_within_condition./ bin_size;
-    out.z_fr_across_conditions = z_across_conditions./ bin_size;
-
     out.demean_fr_within_t_and_condition = ...
         demean_count_within_t_and_condition./ bin_size;
-    out.demean_fr_pooledsd_within_condition = demean_pooledsd_within_condition_data./ bin_size;
 
+    out.raw_count_sqrt = sqrt(raw_count);
+    % Smooth the firing rate in time for each trial, then take its square root.
+    raw_sqrt_smoothfr = sqrt(gaussian_smooth_fr(raw_fr, bin_size, gaussian_sigma_ms));
+    out.raw_smoothfr=gaussian_smooth_fr(raw_fr, bin_size, gaussian_sigma_ms);
+    out.raw_sqrt_smoothfr = raw_sqrt_smoothfr;
+    out.z_sqrt_smoothfr_within_trial = zscore_within_trial(raw_sqrt_smoothfr);
+    out.z_sqrt_smoothfr_within_condition = ...
+        zscore_within_condition(raw_sqrt_smoothfr, condition_index_per_trial);
+    out.z_sqrt_smoothfr_across_conditions = zscore_across_conditions(raw_sqrt_smoothfr);
+    out.demean_sqrt_smoothfr_within_trial = demean_within_trial(raw_sqrt_smoothfr);
+    out.demean_sqrt_smoothfr_within_t_and_condition = ...
+        demean_within_t_and_condition(raw_sqrt_smoothfr, condition_index_per_trial);
+
+% remove var generate by different t, tmean always 0, but keep condition
+% difference and trial-trial diff, this way is different with demean_within_t_and_condition
+% which only have trial trial var.
+    out.demean_count_within_t_across_condition = raw_count - mean(raw_count, 2);
+    out.demean_fr_within_t_across_condition = raw_fr - mean(raw_fr, 2);
+    out.demean_sqrt_smoothfr_within_t_across_condition = ...
+        raw_sqrt_smoothfr - mean(raw_sqrt_smoothfr, 2);
+end
+
+function smooth_fr = gaussian_smooth_fr(raw_fr, bin_size, gaussian_sigma_ms)
+
+    nBin = size(raw_fr, 3);
+    if nBin <= 1 || isempty(raw_fr)
+        smooth_fr = raw_fr;
+        return;
+    end
+
+    bin_ms = 1000 * bin_size;
+    sigma_ms = double(gaussian_sigma_ms);
+    radius = min(nBin - 1, ceil(5 * sigma_ms / bin_ms));
+    lags_ms = (-radius:radius) * bin_ms;
+    kernel = reshape(exp(-0.5 * (lags_ms / sigma_ms).^2), 1, 1, []);
+
+    % Normalize by the Gaussian weight available inside the analysis window.
+    weight_sum = convn(ones(1, 1, nBin), kernel, 'same');
+    % Add the per-trial minimum back so a constant rate stays exactly constant.
+    min_fr = min(raw_fr, [], 3);
+    weighted_fr = convn(raw_fr - min_fr, kernel, 'same');
+    smooth_fr = min_fr + weighted_fr ./ weight_sum;
 end
 
 function [unit_depth_um, unit_channel] = align_unit_meta_to_unit_ids(unit_ids, unit_meta, stim_tag)
@@ -855,7 +910,8 @@ function z = zscore_vector_safe(v)
     mu = mean(v);
     sd = std(v, 0);
 
-    if sd == 0
+    % Repeated noninteger values can leave roundoff in the computed SD.
+    if sd == 0 || (~isempty(v) && all(v == v(1)))
         z = NaN(size(v));
     else
         z = (v - mu) ./ sd;
