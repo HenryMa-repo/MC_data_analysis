@@ -38,7 +38,7 @@ fr_max = 1;              % 0 = minimum across conditions, 1 = maximum
 fr_threshold = 0.5;      % selected FR >= threshold
 dprime_max = 1;          % 0 = minimum across conditions, 1 = maximum
 dprime_metric = 'dprime_whole_time';  % 'dprime' or 'dprime_whole_time'
-dprime_threshold = 1;  % selected d-prime > threshold
+dprime_threshold = 2;  % selected d-prime > threshold
 ff_metric = 'weighted';       % 'min', 'max', 'median', or 'weighted' across conditions
 ff_threshold = 5;        % selected Fano factor < threshold
 use_RF_R2_filter = false;
