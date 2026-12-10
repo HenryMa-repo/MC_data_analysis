@@ -18,7 +18,8 @@
 %       - minimum d-prime
 %       - maximum d-prime_whole_time
 %       - minimum d-prime_whole_time
-%       - maximum Fano factor
+%       - minimum, maximum and median Fano factor
+%       - weighted Fano factor (sum of spike-count variances / sum of means)
 %
 % Inputs required:
 %   1. output in each kilosort folder:
@@ -342,9 +343,10 @@ try
             ~iscell(saved.unit_condition_metrics) || isempty(saved.unit_condition_metrics)
         return;
     end
-    tf = all(cellfun(@(run) isstruct(run) && ...
-        isfield(run, 'max_dprime_whole_time') && ...
-        isfield(run, 'min_dprime_whole_time'), saved.unit_condition_metrics));
+    required = {'max_dprime_whole_time', 'min_dprime_whole_time', ...
+        'min_fano_factor', 'max_fano_factor', 'median_fano_factor', 'weighted_fano_factor'};
+    tf = all(cellfun(@(run) isstruct(run) && all(isfield(run, required)), ...
+        saved.unit_condition_metrics));
 catch
     % Recompute when existing results cannot be read.
 end
@@ -414,6 +416,8 @@ fr_by_cond = nan(nUnit, nCond);
 dp_by_cond = nan(nUnit, nCond);
 dp_whole_time_by_cond = nan(nUnit, nCond);
 ff_by_cond = nan(nUnit, nCond);
+ff_count_mean_by_cond = nan(nUnit, nCond);
+ff_count_var_by_cond = nan(nUnit, nCond);
 
 % Initialize output structure.
 run_metrics = struct();
@@ -461,7 +465,6 @@ for c = 1:nCond
     fr_stim = nan(nUnit, 1);
     dprime = nan(nUnit, 1);
     dprime_whole_time = nan(nUnit, 1);
-    ff = nan(nUnit, 1);
 
     % Store trial-level intermediate results for later inspection.
     fr_stim_trial_mat = nan(nUnit, numel(trial_idx));
@@ -535,14 +538,13 @@ for c = 1:nCond
         dprime_whole_time(u) = calc_dprime_from_rates( ...
             dprime_whole_time_stim_rates_trial, ...
             dprime_whole_time_prestim_rates_trial);
-
-        mu_ff = mean(stim_counts_ff);
-        if isfinite(mu_ff) && mu_ff > 0
-            ff(u) = var(stim_counts_ff, 0) / mu_ff;
-        else
-            ff(u) = NaN;
-        end
     end
+
+    ff_count_mean = mean(ff_count_trial_mat, 2);
+    ff_count_var = var(ff_count_trial_mat, 0, 2);
+    valid_ff = isfinite(ff_count_mean) & ff_count_mean > 0 & isfinite(ff_count_var);
+    ff = nan(nUnit, 1);
+    ff(valid_ff) = ff_count_var(valid_ff) ./ ff_count_mean(valid_ff);
 
     % Save condition-level outputs.
     run_metrics.conditions(c).stim_end_min = stim_end_min;
@@ -565,6 +567,8 @@ for c = 1:nCond
     dp_by_cond(:, c) = dprime;
     dp_whole_time_by_cond(:, c) = dprime_whole_time;
     ff_by_cond(:, c) = ff;
+    ff_count_mean_by_cond(:, c) = ff_count_mean;
+    ff_count_var_by_cond(:, c) = ff_count_var;
 end
 
 run_metrics.metric_by_condition.fr_stim = fr_by_cond;
@@ -579,7 +583,16 @@ run_metrics.max_dprime = max(dp_by_cond, [], 2);
 run_metrics.min_dprime = min(dp_by_cond, [], 2);
 run_metrics.max_dprime_whole_time = max(dp_whole_time_by_cond, [], 2);
 run_metrics.min_dprime_whole_time = min(dp_whole_time_by_cond, [], 2);
-run_metrics.max_fano_factor = max(ff_by_cond, [], 2);
+run_metrics.min_fano_factor = min(ff_by_cond, [], 2, 'omitnan');
+run_metrics.max_fano_factor = max(ff_by_cond, [], 2, 'omitnan');
+run_metrics.median_fano_factor = median(ff_by_cond, 2, 'omitnan');
+
+% Sum the variances and means of the same valid conditions for each unit.
+valid_ff = isfinite(ff_by_cond);
+ff_count_mean_by_cond(~valid_ff) = 0;
+ff_count_var_by_cond(~valid_ff) = 0;
+run_metrics.weighted_fano_factor = sum(ff_count_var_by_cond, 2) ./ ...
+    sum(ff_count_mean_by_cond, 2);  % 0/0 is NaN when no condition is valid.
 
 end
 
@@ -949,6 +962,8 @@ function plot_condition_summary_maxmin(unit_condition_metrics, ksDir)
 %       - maximum d-prime_whole_time across conditions
 %       - minimum d-prime_whole_time across conditions
 %       - maximum Fano factor across conditions
+%       - median Fano factor across conditions
+%       - weighted Fano factor across conditions
 %
 % Inputs:
 %   unit_condition_metrics : cell array
@@ -965,14 +980,18 @@ function plot_condition_summary_maxmin(unit_condition_metrics, ksDir)
 % =========================================================================
 
 nRun = numel(unit_condition_metrics);
+nRows = 9;
 
 % Histogram bin edges
 fr_edges = 0:2:60;
 dp_edges = -0.5:0.25:4;
 ff_edges = 0:0.25:5;
+ff_fields = {'max_fano_factor', 'median_fano_factor', 'weighted_fano_factor'};
+ff_labels = {'max Fano factor across conditions', ...
+    'median Fano factor across conditions', 'weighted Fano factor across conditions'};
 
 figW = max(1200, 330 * nRun);
-figH = 1850;
+figH = 2400;
 
 hfig = figure('Color', 'w', 'Position', [50 50 figW figH]);
 
@@ -986,7 +1005,6 @@ for j = 1:nRun
     min_dp_plot = run_metrics.min_dprime;
     max_dp_whole_time_plot = run_metrics.max_dprime_whole_time;
     min_dp_whole_time_plot = run_metrics.min_dprime_whole_time;
-    ff_plot = run_metrics.max_fano_factor;
 
     % Remove NaN values only for plotting.
     max_fr_plot = max_fr_plot(isfinite(max_fr_plot));
@@ -997,12 +1015,11 @@ for j = 1:nRun
         max_dp_whole_time_plot(isfinite(max_dp_whole_time_plot));
     min_dp_whole_time_plot = ...
         min_dp_whole_time_plot(isfinite(min_dp_whole_time_plot));
-    ff_plot = ff_plot(isfinite(ff_plot));
 
     % ------------------------------------------------------------
     % Row 1: maximum firing rate across conditions
     % ------------------------------------------------------------
-    subplot(7, nRun, j);
+    subplot(nRows, nRun, j);
     histogram(max_fr_plot, fr_edges, 'Normalization', 'probability', ...
         'FaceColor', [0.30 0.50 0.90], 'EdgeColor', [0.30 0.50 0.90]);
     title(run_metrics.stim_tag, 'Interpreter', 'none');
@@ -1016,7 +1033,7 @@ for j = 1:nRun
     % ------------------------------------------------------------
     % Row 2: minimum firing rate across conditions
     % ------------------------------------------------------------
-    subplot(7, nRun, nRun + j);
+    subplot(nRows, nRun, nRun + j);
     histogram(min_fr_plot, fr_edges, 'Normalization', 'probability', ...
         'FaceColor', [0.55 0.55 0.55], 'EdgeColor', [0.55 0.55 0.55]);
     xlabel('min FR across conditions (sp/s)');
@@ -1029,7 +1046,7 @@ for j = 1:nRun
     % ------------------------------------------------------------
     % Row 3: maximum d-prime across conditions
     % ------------------------------------------------------------
-    subplot(7, nRun, 2*nRun + j);
+    subplot(nRows, nRun, 2*nRun + j);
     histogram(max_dp_plot, dp_edges, 'Normalization', 'probability', ...
         'FaceColor', [0.25 0.60 0.90], 'EdgeColor', [0.25 0.60 0.90]);
     xlabel('max d-prime across conditions');
@@ -1042,7 +1059,7 @@ for j = 1:nRun
     % ------------------------------------------------------------
     % Row 4: minimum d-prime across conditions
     % ------------------------------------------------------------
-    subplot(7, nRun, 3*nRun + j);
+    subplot(nRows, nRun, 3*nRun + j);
     histogram(min_dp_plot, dp_edges, 'Normalization', 'probability', ...
         'FaceColor', [0.65 0.65 0.65], 'EdgeColor', [0.65 0.65 0.65]);
     xlabel('min d-prime across conditions');
@@ -1055,7 +1072,7 @@ for j = 1:nRun
     % ------------------------------------------------------------
     % Row 5: maximum d-prime_whole_time across conditions
     % ------------------------------------------------------------
-    subplot(7, nRun, 4*nRun + j);
+    subplot(nRows, nRun, 4*nRun + j);
     histogram(max_dp_whole_time_plot, dp_edges, ...
         'Normalization', 'probability', ...
         'FaceColor', [0.55 0.35 0.85], 'EdgeColor', [0.55 0.35 0.85]);
@@ -1069,7 +1086,7 @@ for j = 1:nRun
     % ------------------------------------------------------------
     % Row 6: minimum d-prime_whole_time across conditions
     % ------------------------------------------------------------
-    subplot(7, nRun, 5*nRun + j);
+    subplot(nRows, nRun, 5*nRun + j);
     histogram(min_dp_whole_time_plot, dp_edges, ...
         'Normalization', 'probability', ...
         'FaceColor', [0.72 0.65 0.80], 'EdgeColor', [0.72 0.65 0.80]);
@@ -1081,17 +1098,21 @@ for j = 1:nRun
     xlim([dp_edges(1) dp_edges(end)]);
 
     % ------------------------------------------------------------
-    % Row 7: maximum Fano factor across conditions
+    % Rows 7 to 9: maximum, median and weighted Fano factor
     % ------------------------------------------------------------
-    subplot(7, nRun, 6*nRun + j);
-    histogram(ff_plot, ff_edges, 'Normalization', 'probability', ...
-        'FaceColor', [0.20 0.70 0.50], 'EdgeColor', [0.20 0.70 0.50]);
-    xlabel('max Fano factor across conditions');
-    if j == 1
-        ylabel('Proportion of units');
+    for k = 1:numel(ff_fields)
+        ff_plot = run_metrics.(ff_fields{k});
+        ff_plot = ff_plot(isfinite(ff_plot));
+        subplot(nRows, nRun, (5 + k)*nRun + j);
+        histogram(ff_plot, ff_edges, 'Normalization', 'probability', ...
+            'FaceColor', [0.20 0.70 0.50], 'EdgeColor', [0.20 0.70 0.50]);
+        xlabel(ff_labels{k});
+        if j == 1
+            ylabel('Proportion of units');
+        end
+        add_mu_median_text(ff_plot);
+        xlim([ff_edges(1) ff_edges(end)]);
     end
-    add_mu_median_text(ff_plot);
-    xlim([ff_edges(1) ff_edges(end)]);
 end
 
 % Use the ks folder path as the figure title.

@@ -39,7 +39,8 @@ fr_threshold = 0.5;      % selected FR >= threshold
 dprime_max = 1;          % 0 = minimum across conditions, 1 = maximum
 dprime_metric = 'dprime_whole_time';  % 'dprime' or 'dprime_whole_time'
 dprime_threshold = 1;  % selected d-prime > threshold
-ff_threshold = 5;        % maximum Fano factor across conditions < threshold
+ff_metric = 'weighted';       % 'min', 'max', 'median', or 'weighted' across conditions
+ff_threshold = 5;        % selected Fano factor < threshold
 use_RF_R2_filter = false;
 screen_RF_from_unit = 0; % 1 = use the unit's RF fit R^2, 0 = use its recording site's RF fit R^2
 RF_R2_threshold = 0.5;   % R-squared >= threshold when the filter is enabled
@@ -71,6 +72,13 @@ end
 if ~any(strcmp(dprime_metric, {'dprime','dprime_whole_time'}))
     error('dprime_metric must be dprime or dprime_whole_time.');
 end
+if isstring(ff_metric) && isscalar(ff_metric)
+    ff_metric = char(ff_metric);
+end
+if ~ischar(ff_metric) || ~isrow(ff_metric) || ...
+        ~any(strcmp(ff_metric, {'min','max','median','weighted'}))
+    error('ff_metric must be min, max, median, or weighted.');
+end
 if ~iscell(probe_ksDirs) || isempty(probe_ksDirs)
     error('Set probe_ksDirs to one or more Kilosort folders.');
 end
@@ -92,7 +100,7 @@ if numel(unique(stimTag)) ~= numel(stimTag)
     error('stimTag must contain one or more unique, nonempty run tags.');
 end
 settings = struct('fr_threshold',fr_threshold, 'fr_max',fr_max, ...
-    'ff_threshold',ff_threshold, 'dprime_metric',char(dprime_metric), ...
+    'ff_threshold',ff_threshold, 'ff_metric',ff_metric, 'dprime_metric',char(dprime_metric), ...
     'dprime_threshold',dprime_threshold, 'dprime_max',dprime_max, ...
     'use_RF_R2_filter',logical(use_RF_R2_filter), 'screen_RF_from_unit',screen_RF_from_unit, ...
     'RF_R2_threshold',RF_R2_threshold, ...
@@ -352,7 +360,12 @@ function ids = select_units(m, s, tag)
 extrema = {'min_', 'max_'};
 fr_field = [extrema{1+double(s.fr_max)} 'fr_stim'];
 dp_field = [extrema{1+double(s.dprime_max)} s.dprime_metric];
-required = {'unit_ids', fr_field, dp_field, 'max_fano_factor'};
+ff_field = [s.ff_metric '_fano_factor'];
+if ~isfield(m, ff_field)
+    error(['Missing unit_condition_metrics field %s for %s (ff_metric = %s). ' ...
+        'Run unit_statistic_by_condition.m to update the metrics.'], ff_field, tag, s.ff_metric);
+end
+required = {'unit_ids', fr_field, dp_field};
 if ~all(isfield(m, required))
     error('Missing unit_condition_metrics field(s) for %s: %s', ...
         tag, strjoin(required(~isfield(m,required)), ', '));
@@ -360,8 +373,8 @@ end
 ids = m.unit_ids(:);
 fr = m.(fr_field);
 dp = m.(dp_field);
-ff = m.max_fano_factor(:);
-fr = fr(:); dp = dp(:);
+ff = m.(ff_field);
+fr = fr(:); dp = dp(:); ff = ff(:);
 if numel(unique(ids)) ~= numel(ids) || any(~isfinite(ids)) || ...
         numel(ids) ~= numel(fr) || numel(ids) ~= numel(dp) || numel(ids) ~= numel(ff)
     error('Inconsistent unit IDs or metric lengths for %s.', tag);
