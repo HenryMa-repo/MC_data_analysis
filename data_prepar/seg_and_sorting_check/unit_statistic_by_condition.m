@@ -49,6 +49,14 @@ runName     = 'RafiL001p0094';
 runind      = 1;          % run index after -g
 probes      = [0,1];      % probe indices after -prb
 
+% Baseline duration in seconds immediately before onset for both d-prime
+% metrics. [] uses the prestim_t saved in spike_unit_time_trial.mat.
+prestim_t_override = 0.05;
+
+if ~isempty(prestim_t_override)
+    validateattributes(prestim_t_override, {'numeric'}, ...
+        {'real', 'scalar', 'finite', 'positive'}, mfilename, 'prestim_t_override');
+end
 %% ----------------------- Build shared session paths -----------------------
 
 % Build the session name with the g-index suffix.
@@ -160,68 +168,41 @@ for ip = 1:numel(probes)
 
         ksDir = fullfile(d(i).folder, d(i).name);
 
-        % If all outputs already exist, skip this folder.
-        done_file_1 = fullfile(ksDir, 'unit_condition_metrics.mat');
-        done_file_2 = fullfile(ksDir, 'condition_metrics_summary_maxmin.png');
-        done_file_3 = fullfile(ksDir, 'condition_metrics_summary_maxmin.fig');
-
-        % Skip only when the existing outputs already contain the new
-        % dprime_whole_time metric. Older output files from previous versions
-        % should be recomputed and overwritten.
-        outputs_are_current = false;
-        if isfile(done_file_1) && isfile(done_file_2) && isfile(done_file_3)
-            try
-                Sdone = load(done_file_1, 'unit_condition_metrics');
-                if isfield(Sdone, 'unit_condition_metrics') && ...
-                        iscell(Sdone.unit_condition_metrics) && ...
-                        ~isempty(Sdone.unit_condition_metrics)
-
-                    outputs_are_current = all(cellfun(@(x) ...
-                        isstruct(x) && ...
-                        isfield(x, 'max_dprime_whole_time') && ...
-                        isfield(x, 'min_dprime_whole_time'), ...
-                        Sdone.unit_condition_metrics));
-                end
-            catch
-                outputs_are_current = false;
-            end
-        end
-
-        if outputs_are_current
-            fprintf('\nSkipping ksDir (already analyzed with dprime_whole_time): %s\n', ksDir);
-            continue;
-        end
-
-        fprintf('\nProcessing probe %d, ksDir: %s\n', thisProbe, ksDir);
+        metrics_file = fullfile(ksDir, 'unit_condition_metrics.mat');
+        png_file = fullfile(ksDir, 'condition_metrics_summary_maxmin.png');
+        fig_file = fullfile(ksDir, 'condition_metrics_summary_maxmin.fig');
 
         try
-            %% ----------------------- Load spike_unit_time_trial -----------------------
+            %% ----------------------- Resolve timing and check outputs -----------------------
 
-            % Load trial-aligned spike data and stimulus timing parameters.
             trial_file = fullfile(ksDir, 'spike_unit_time_trial.mat');
             if ~isfile(trial_file)
                 error('Missing file: %s', trial_file);
             end
 
-            S = load(trial_file, 'spike_unit_time_trial', 'prestim_t', 'poststim_t');
+            timing = load(trial_file, 'prestim_t', 'poststim_t');
+            [prestim_t, poststim_t] = resolve_analysis_timing( ...
+                timing, trial_file, prestim_t_override);
+
+            if isfile(metrics_file) && isfile(png_file) && isfile(fig_file) && ...
+                    existing_metrics_match(metrics_file, prestim_t, poststim_t)
+                fprintf('\nSkipping ksDir (timing and metrics already match): %s\n', ksDir);
+                continue;
+            end
+
+            fprintf('\nProcessing probe %d, ksDir: %s\n', thisProbe, ksDir);
+            fprintf('Analysis prestim_t = %g s; source poststim_t = %g s.\n', ...
+                prestim_t, poststim_t);
+
+            %% ----------------------- Load spike_unit_time_trial -----------------------
+
+            S = load(trial_file, 'spike_unit_time_trial');
 
             if ~isfield(S, 'spike_unit_time_trial')
                 error('spike_unit_time_trial not found in %s', trial_file);
             end
 
             spike_unit_time_trial = S.spike_unit_time_trial;
-
-            if ~isfield(S, 'prestim_t')
-                error('prestim_t not found in %s', trial_file);
-            end
-            prestim_t = S.prestim_t;
-
-            % poststim_t is optional.
-            if isfield(S, 'poststim_t')
-                poststim_t = S.poststim_t;
-            else
-                poststim_t = NaN;
-            end
 
             %% ----------------------- Load unit_run_metrics from Program 1 -----------------------
 
@@ -298,21 +279,17 @@ for ip = 1:numel(probes)
                     j, stim_tag_thisrun);
             end
 
-            % Save computed condition-level metrics.
-            save(fullfile(ksDir, 'unit_condition_metrics.mat'), ...
-                'unit_condition_metrics', 'prestim_t', 'poststim_t');
-
-            fprintf('Saved:\n');
-            fprintf('  %s\n', fullfile(ksDir, 'unit_condition_metrics.mat'));
-
             %% ----------------------- Plot summary using max/min across conditions -----------------------
 
             % Plot per-run summary histograms using across-condition
             % summary values for each unit.
             plot_condition_summary_maxmin(unit_condition_metrics, ksDir);
 
-            fprintf('  %s\n', fullfile(ksDir, 'condition_metrics_summary_maxmin.png'));
-            fprintf('  %s\n', fullfile(ksDir, 'condition_metrics_summary_maxmin.fig'));
+            % Save the timing with the metrics after regenerating both figures.
+            save(metrics_file, 'unit_condition_metrics', 'prestim_t', 'poststim_t');
+
+            fprintf('Saved:\n');
+            fprintf('  %s\n', metrics_file, png_file, fig_file);
 
         catch ME
             % Report error but continue with the next ks folder.
@@ -326,6 +303,53 @@ fprintf('\nDone.\n');
 
 %% ======================= Local functions =======================
 
+function [prestim_t, poststim_t] = resolve_analysis_timing( ...
+        timing, trial_file, prestim_t_override)
+
+if ~isfield(timing, 'prestim_t')
+    error('prestim_t not found in %s. It specifies the available prestimulus window.', ...
+        trial_file);
+end
+validateattributes(timing.prestim_t, {'numeric'}, ...
+    {'real', 'scalar', 'finite', 'positive'}, mfilename, 'saved prestim_t');
+available_prestim_t = double(timing.prestim_t);
+
+prestim_t = available_prestim_t;
+if ~isempty(prestim_t_override)
+    prestim_t = double(prestim_t_override);
+end
+if prestim_t > available_prestim_t
+    error(['Requested prestim_t (%g s) exceeds the available prestimulus ' ...
+        'window (%g s) in %s.'], prestim_t, available_prestim_t, trial_file);
+end
+
+if isfield(timing, 'poststim_t')
+    poststim_t = double(timing.poststim_t);
+else
+    poststim_t = NaN;
+end
+
+end
+
+function tf = existing_metrics_match(metrics_file, prestim_t, poststim_t)
+
+tf = false;
+try
+    saved = load(metrics_file, 'unit_condition_metrics', 'prestim_t', 'poststim_t');
+    if ~isfield(saved, 'prestim_t') || ~isequaln(saved.prestim_t, prestim_t) || ...
+            ~isfield(saved, 'poststim_t') || ~isequaln(saved.poststim_t, poststim_t) || ...
+            ~isfield(saved, 'unit_condition_metrics') || ...
+            ~iscell(saved.unit_condition_metrics) || isempty(saved.unit_condition_metrics)
+        return;
+    end
+    tf = all(cellfun(@(run) isstruct(run) && ...
+        isfield(run, 'max_dprime_whole_time') && ...
+        isfield(run, 'min_dprime_whole_time'), saved.unit_condition_metrics));
+catch
+    % Recompute when existing results cannot be read.
+end
+
+end
 
 function run_metrics = compute_run_condition_metrics(this_run_trials, stiminfo_run, Allunits, prestim_t, poststim_t, run_idx, stim_tag)
 %% =========================================================================
@@ -349,7 +373,7 @@ function run_metrics = compute_run_condition_metrics(this_run_trials, stiminfo_r
 %   prestim_t : numeric scalar
 %       Prestimulus duration used for d-prime calculation.
 %   poststim_t : numeric scalar
-%       Poststimulus duration loaded from file (stored in output).
+%       Poststimulus duration from trial segmentation, stored with the output.
 %   run_idx : numeric scalar
 %       Run index.
 %   stim_tag : char/string

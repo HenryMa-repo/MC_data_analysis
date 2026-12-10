@@ -113,8 +113,8 @@ run_specs(2).analysis_window = [-0.1 0];
 run_specs(2).bin_size = 0.1;
 
 run_specs(3).stim_tag = '[MC_200_3_200isi_frame_hsp]';
-run_specs(3).analysis_window = [-0.1 0];
-run_specs(3).bin_size = 0.1;
+run_specs(3).analysis_window = [-0.05 0];
+run_specs(3).bin_size = 0.05;
 
 % Name of the index file saved in each kilosort folder.
 baseline_index_filename = 'baseline_data_index.mat';
