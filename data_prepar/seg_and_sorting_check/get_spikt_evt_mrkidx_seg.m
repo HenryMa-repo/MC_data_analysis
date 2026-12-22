@@ -9,7 +9,9 @@
 % For each kilosort folder, spike times are combined with event markers, then split into
 % occurrence-level blocks and trial-level windows around each stimulus.
 % Run summary metrics and figures are generated for each kilosort folder.
-% If all expected output files already exist in a kilosort folder, that folder is skipped.
+% Normal mode skips a kilosort folder if all expected outputs already exist.
+% Set redraw_summary_only to true to refresh the PNG/FIG from previously saved trials.
+% Redrawing reads the NIDQ sampling rate from the session meta file and leaves MAT files intact.
 % Errors in one kilosort folder do not stop the whole script; processing continues to the next folder.
 % ========================================================================
 
@@ -40,6 +42,18 @@ stimTag = { ...
 % First retained block after the omitted/bad Expo block.
 % Leave empty when no Expo block was omitted.
 bad_expoind = [];
+
+%% ----------------------- Summary figure settings -----------------------
+
+% Row 6 only. [] = one NIDQ sample per bin (1000 / niSampRate ms).
+% A positive number selects a fixed bin width in ms, e.g. 0.1.
+stim_duration_bin_ms = [];
+
+% false: original processing, skipping folders with all six output files.
+% true:  only regenerate run_metrics_summary.png and .fig from saved MATs.
+%        The saved run tags, units and pre/post windows are used in this mode.
+redraw_summary_only = false;
+
 %% ----------------------- Build shared session paths -----------------------
 
 run_g   = sprintf('%s_g%d', runName, runind);
@@ -62,6 +76,12 @@ catgt_folder = fullfile(destDir, ['catgt_' run_g]);
 % Find the .nidq.meta file, then extract niSampRate from it
 nidq_meta_file = find_nidq_meta_file(catgt_folder, destDir, run_g);
 sr_nidq = get_niSampRate(nidq_meta_file);
+validateattributes(sr_nidq, {'numeric'}, {'real','scalar','finite','positive'}, ...
+    mfilename, 'sr_nidq');
+if ~isempty(stim_duration_bin_ms)
+    validateattributes(stim_duration_bin_ms, {'numeric'}, ...
+        {'real','scalar','finite','positive'}, mfilename, 'stim_duration_bin_ms');
+end
 
 fprintf('destDir       : %s\n', destDir);
 fprintf('catgt_folder  : %s\n', catgt_folder);
@@ -69,128 +89,132 @@ fprintf('nidq_file     : %s\n', nidq_file);
 fprintf('nidq_meta_file: %s\n', nidq_meta_file);
 fprintf('niSampRate    : %.10g\n', sr_nidq);
 
-%% ----------------------- Basic checks -----------------------
+%% ----------------------- Prepare events for new segmentations -----------------------
 
-% readNPY is needed to load Kilosort .npy files
-if exist('readNPY', 'file') ~= 2
-    error(['readNPY.m was not found in the MATLAB path. ', ...
-        'Please add npy-matlab to your path first.']);
-end
+if ~redraw_summary_only
+    %% ----------------------- Basic checks -----------------------
 
-if ~isfile(nidq_file)
-    error('nidq_file does not exist: %s', nidq_file);
-end
-
-%% ----------------------- Extract NIDQ events once -----------------------
-
-% eventunit_time:
-%   column 1 = unit id, fixed as 2000 for inserted event markers
-%   column 2 = event time in seconds, in the NIDQ timebase
-
-done_eventunit_time = fullfile(catgt_folder, 'eventunit_time.mat');
-
-if isfile(done_eventunit_time)
-    fprintf('\nSkipping expo extract event step (already analyzed): %s\n', catgt_folder);
-    load(done_eventunit_time, 'eventunit_time');
-else
-    fprintf('\nExtracting NIDQ events once for this session...\n');
-    eventunit_time = get_eventst_GLX(nidq_file, sr_nidq);
-
-    fprintf('Saved shared eventunit_time in cat folder:\n');
-    fprintf('  %s\n', done_eventunit_time);
-    save(done_eventunit_time, 'eventunit_time');
-end
-
-%% ----------------------- Read Expo files and segment info -----------------------
-
-stimindex_persexpo = cell(1, numel(expo_file));
-eventtime_perexpo  = cell(1, numel(expo_file));
-event_perexpo      = zeros(1, numel(expo_file));
-
-for i = 1:numel(expo_file)
-
-    if ~isfile(expo_file{i})
-        error('Expo XML file does not exist: %s', expo_file{i});
+    % readNPY is needed to load Kilosort .npy files
+    if exist('readNPY', 'file') ~= 2
+        error(['readNPY.m was not found in the MATLAB path. ', ...
+            'Please add npy-matlab to your path first.']);
     end
 
-    % Read one Expo XML file
-    expo_data = ReadExpoXML(expo_file{i});
-
-    % Extract completed trial event indices and event times from Expo
-    [stimindex_persexpo{i}, eventtime_perexpo{i}, ~, ~] = ...
-        getExpo_pulses_fix(expo_data, 'Fixation on', 'Reward', ...
-        'Ns fixation', 'fixation-start', 1);
-
-    % Number of sync events in this Expo block
-    event_perexpo(i) = size(eventtime_perexpo{i}, 2);
-end
-
-%% ----------------------- Compute segment boundaries in eventunit_time -----------------------
-
-% cumCounts gives cumulative event counts across Expo blocks
-cumCounts = [0, cumsum(event_perexpo)];
-
-% If NIDQ has extra leading events relative to Expo, shift later indexing
-shift = size(eventunit_time, 1) - cumCounts(end);
-
-% if cumCounts(end) > size(eventunit_time, 1)
-%     warning('Unequal number of syncs in expo and the nidq files');
-% end
-
-
-if isempty(bad_expoind)
-    if shift ~= 0
-        error(['bad_expoind is empty, but NIDQ and Expo marker counts ' ...
-            'differ by %d.'], shift);
-    end
-else
-    if ~isscalar(bad_expoind) || ...
-            bad_expoind ~= round(bad_expoind) || ...
-            bad_expoind < 1 || ...
-            bad_expoind > numel(event_perexpo)
-        error('bad_expoind must be empty or a valid block index.');
+    if ~isfile(nidq_file)
+        error('nidq_file does not exist: %s', nidq_file);
     end
 
-    if shift < 0
-        error(['Expo marker count exceeds the NIDQ marker count by %d. ' ...
-            'The omitted-Expo shift cannot explain this.'], -shift);
-    end
-end
+    %% ----------------------- Extract NIDQ events once -----------------------
 
-% occStart / occEnd define the event index range for each block
-occStart = zeros(1, numel(event_perexpo));
-occEnd   = zeros(1, numel(event_perexpo));
-dur      = cell(1, numel(event_perexpo));
-expotime = cell(1, numel(event_perexpo));
-nidqtime = cell(1, numel(event_perexpo));
+    % eventunit_time:
+    %   column 1 = unit id, fixed as 2000 for inserted event markers
+    %   column 2 = event time in seconds, in the NIDQ timebase
 
-for k = 1:numel(event_perexpo)
-     
-    % block 3 is shifted by "shift", other blocks are not
+    done_eventunit_time = fullfile(catgt_folder, 'eventunit_time.mat');
 
-    use_shift = ~isempty(bad_expoind) && k >= bad_expoind;
-
-    if use_shift
-        occStart(k) = cumCounts(k)   + 1 + shift;
-        occEnd(k)   = cumCounts(k+1) + shift;
+    if isfile(done_eventunit_time)
+        fprintf('\nSkipping expo extract event step (already analyzed): %s\n', catgt_folder);
+        load(done_eventunit_time, 'eventunit_time');
     else
-        occStart(k) = cumCounts(k)   + 1;
-        occEnd(k)   = cumCounts(k+1);
+        fprintf('\nExtracting NIDQ events once for this session...\n');
+        eventunit_time = get_eventst_GLX(nidq_file, sr_nidq);
+
+        fprintf('Saved shared eventunit_time in cat folder:\n');
+        fprintf('  %s\n', done_eventunit_time);
+        save(done_eventunit_time, 'eventunit_time');
     end
-   
 
-    % Time column for this event block
-    t = eventunit_time(occStart(k):occEnd(k), 2);
+    %% ----------------------- Read Expo files and segment info -----------------------
 
-    % Pairwise event-to-event duration within this block
-    dur{k} = diff(t);
+    stimindex_persexpo = cell(1, numel(expo_file));
+    eventtime_perexpo  = cell(1, numel(expo_file));
+    event_perexpo      = zeros(1, numel(expo_file));
 
-    % Compare Expo and NIDQ timing for sanity checking
-    [expotime{k}, nidqtime{k}] = run_exponidq_sanity_check( ...
-        dur{k}, eventtime_perexpo{k}, catgt_folder, sr_nidq);
+    for i = 1:numel(expo_file)
+
+        if ~isfile(expo_file{i})
+            error('Expo XML file does not exist: %s', expo_file{i});
+        end
+
+        % Read one Expo XML file
+        expo_data = ReadExpoXML(expo_file{i});
+
+        % Extract completed trial event indices and event times from Expo
+        [stimindex_persexpo{i}, eventtime_perexpo{i}, ~, ~] = ...
+            getExpo_pulses_fix(expo_data, 'Fixation on', 'Reward', ...
+            'Ns fixation', 'fixation-start', 1);
+
+        % Number of sync events in this Expo block
+        event_perexpo(i) = size(eventtime_perexpo{i}, 2);
+    end
+
+    %% ----------------------- Compute segment boundaries in eventunit_time -----------------------
+
+    % cumCounts gives cumulative event counts across Expo blocks
+    cumCounts = [0, cumsum(event_perexpo)];
+
+    % If NIDQ has extra leading events relative to Expo, shift later indexing
+    shift = size(eventunit_time, 1) - cumCounts(end);
+
+    % if cumCounts(end) > size(eventunit_time, 1)
+    %     warning('Unequal number of syncs in expo and the nidq files');
+    % end
+
+
+    if isempty(bad_expoind)
+        if shift ~= 0
+            error(['bad_expoind is empty, but NIDQ and Expo marker counts ' ...
+                'differ by %d.'], shift);
+        end
+    else
+        if ~isscalar(bad_expoind) || ...
+                bad_expoind ~= round(bad_expoind) || ...
+                bad_expoind < 1 || ...
+                bad_expoind > numel(event_perexpo)
+            error('bad_expoind must be empty or a valid block index.');
+        end
+
+        if shift < 0
+            error(['Expo marker count exceeds the NIDQ marker count by %d. ' ...
+                'The omitted-Expo shift cannot explain this.'], -shift);
+        end
+    end
+
+    % occStart / occEnd define the event index range for each block
+    occStart = zeros(1, numel(event_perexpo));
+    occEnd   = zeros(1, numel(event_perexpo));
+    dur      = cell(1, numel(event_perexpo));
+    expotime = cell(1, numel(event_perexpo));
+    nidqtime = cell(1, numel(event_perexpo));
+
+    for k = 1:numel(event_perexpo)
+
+        % block 3 is shifted by "shift", other blocks are not
+
+        use_shift = ~isempty(bad_expoind) && k >= bad_expoind;
+
+        if use_shift
+            occStart(k) = cumCounts(k)   + 1 + shift;
+            occEnd(k)   = cumCounts(k+1) + shift;
+        else
+            occStart(k) = cumCounts(k)   + 1;
+            occEnd(k)   = cumCounts(k+1);
+        end
+
+
+        % Time column for this event block
+        t = eventunit_time(occStart(k):occEnd(k), 2);
+
+        % Pairwise event-to-event duration within this block
+        dur{k} = diff(t);
+
+        % Compare Expo and NIDQ timing for sanity checking
+        [expotime{k}, nidqtime{k}] = run_exponidq_sanity_check( ...
+            dur{k}, eventtime_perexpo{k}, catgt_folder, sr_nidq);
+    end
+
+    close all
 end
-
-close all
 
 %% ----------------------- Process each probe folder -----------------------
 
@@ -248,7 +272,8 @@ for ip = 1:numel(probes)
         done_file_5 = fullfile(ksDir, 'run_metrics_summary.fig');
         done_file_6 = fullfile(ksDir, 'unit_run_metrics.mat');
 
-        if isfile(done_file_1) && isfile(done_file_2) && isfile(done_file_3) && ...
+        if ~redraw_summary_only && ...
+                isfile(done_file_1) && isfile(done_file_2) && isfile(done_file_3) && ...
                 isfile(done_file_4) && isfile(done_file_5) && isfile(done_file_6)
             fprintf('\nSkipping ksDir (already analyzed): %s\n', ksDir);
             continue;
@@ -257,6 +282,11 @@ for ip = 1:numel(probes)
         fprintf('\nProcessing probe %d, ksDir: %s\n', thisProbe, ksDir);
 
         try
+            if redraw_summary_only
+                redraw_saved_summary(ksDir, sr_nidq, stim_duration_bin_ms);
+                continue;
+            end
+
             %% Build spike_unit_time for this kilosort folder
 
             % spike_unit_time:
@@ -354,7 +384,7 @@ for ip = 1:numel(probes)
             % plot per-run summary metrics for this kilosort folder
             unit_run_metrics = plot_kilosort_run_metrics( ...
                 spike_unit_time_trial, Allunits, stimTag, ...
-                prestim_t, poststim_t, ksDir);
+                prestim_t, poststim_t, ksDir, sr_nidq, stim_duration_bin_ms);
 
             save(fullfile(ksDir, 'unit_run_metrics.mat'), 'unit_run_metrics');
 
@@ -650,15 +680,45 @@ fprintf('Assumed sampling rate nidq: %i\n', sr_nidq);
 end
 
 
-function unit_run_metrics = plot_kilosort_run_metrics(spike_unit_time_trial, Allunits, stimTag, prestim_t, poststim_t, ksDir)
+function redraw_saved_summary(ksDir, sr_nidq, stim_duration_bin_ms)
+% Recompute the plots from the original segmented trials, without writing MATs.
+trial_file = fullfile(ksDir, 'spike_unit_time_trial.mat');
+metrics_file = fullfile(ksDir, 'unit_run_metrics.mat');
+if ~isfile(trial_file) || ~isfile(metrics_file)
+    warning('Skipping %s: redraw requires spike_unit_time_trial.mat and unit_run_metrics.mat.', ksDir);
+    return;
+end
+
+saved = load(metrics_file, 'unit_run_metrics');
+if isempty(saved.unit_run_metrics)
+    error('No saved runs in %s.', metrics_file);
+end
+tags = cellfun(@(r) r.stim_tag, saved.unit_run_metrics, 'UniformOutput', false);
+units = saved.unit_run_metrics{1}.unit_ids;
+clear saved
+
+trials = load(trial_file, 'spike_unit_time_trial', 'prestim_t', 'poststim_t');
+if numel(tags) ~= numel(trials.spike_unit_time_trial)
+    error('Saved run counts disagree between %s and %s.', trial_file, metrics_file);
+end
+
+plot_kilosort_run_metrics(trials.spike_unit_time_trial, units, tags, ...
+    trials.prestim_t, trials.poststim_t, ksDir, sr_nidq, stim_duration_bin_ms);
+fprintf('Redrew run_metrics_summary.png and .fig in %s\n', ksDir);
+end
+
+
+function unit_run_metrics = plot_kilosort_run_metrics(spike_unit_time_trial, ...
+    Allunits, stimTag, prestim_t, poststim_t, ksDir, sr_nidq, stim_duration_bin_ms)
 % Plot run-by-run summary metrics for one kilosort folder.
 %
 % Rows:
 %   1) stimulus-period firing rate distribution
-%   2) mean PSTH across unitsfr
+%   2) mean PSTH across units
 %   3) d-prime distribution (stim vs prestim)
 %   4) Fano factor distribution (classic FF, shortest stim duration)
 %   5) Rsc distribution (classic spike-count correlation, shortest stim duration)
+%   6) stimulus duration distribution (onset to offset in ms, one value per trial)
 %
 % Also returns unit_run_metrics:
 %   unit_run_metrics{j}.unit_ids
@@ -684,8 +744,9 @@ dp_edges  = -0.5:0.25:4;
 ff_edges  = 0:0.25:5;
 rsc_edges = -1:0.1:1;
 
-figW = max(1200, 330 * nRun);
-figH = 1400;
+nRows = 6;
+figW = max(1200, 390 * nRun);
+figH = 280 * nRows;
 hfig = figure('Color', 'w', 'Position', [50 50 figW figH]);
 
 for j = 1:nRun
@@ -694,17 +755,38 @@ for j = 1:nRun
     nTrial = numel(this_run_trials);
 
     % ------------------------------------------------------------
-    % Extract stim end times from the second 2000 marker in each trial
+    % Keep the original second-marker definition for the five existing
+    % metrics. For the duration histogram, identify the onset explicitly
+    % so extra markers inside the pre/post windows cannot shift the pair.
     % ------------------------------------------------------------
     stim_end_all = nan(nTrial, 1);
+    duration_s = nan(nTrial, 1);
 
     for m = 1:nTrial
         tr = this_run_trials{m};
+        if isempty(tr)
+            continue;
+        end
         marker_t = tr(tr(:,1) == 2000, 2);
+        if numel(marker_t) < 2
+            continue;
+        end
+        stim_end_all(m) = marker_t(2);
 
-        
-            stim_end_all(m) = marker_t(2);
-      
+        % Segmentation subtracts stim_start from every timestamp, making
+        % the onset exactly zero. The next event is stim_idx + 1 (offset).
+        onset_idx = find(marker_t == 0, 1, 'first');
+        if ~isempty(onset_idx) && onset_idx < numel(marker_t)
+            duration_s(m) = marker_t(onset_idx + 1) - marker_t(onset_idx);
+        end
+    end
+
+    % Row 6 is independent of units and of the analysis windows in rows 1-5.
+    % Plot it even if the older second-marker rule yields no valid trials.
+    subplot(nRows, nRun, 5*nRun + j);
+    plot_stim_duration_histogram(duration_s, sr_nidq, stim_duration_bin_ms);
+    if j == 1
+        ylabel('Proportion of trials');
     end
 
     valid_trial_idx = find(~isnan(stim_end_all) & stim_end_all > 0);
@@ -721,8 +803,8 @@ for j = 1:nRun
         unit_run_metrics{j}.stim_end_median = NaN;
         unit_run_metrics{j}.stim_end_min = NaN;
 
-        for rr = 1:5
-            subplot(5, nRun, (rr-1)*nRun + j);
+        for rr = 1:(nRows - 1)
+            subplot(nRows, nRun, (rr-1)*nRun + j);
             axis off
             text(0.5, 0.5, 'No valid trials', 'HorizontalAlignment', 'center');
             if rr == 1
@@ -912,7 +994,7 @@ for j = 1:nRun
     % ------------------------------------------------------------
     % Row 1: stimulus-period firing rate distribution
     % ------------------------------------------------------------
-    subplot(5, nRun, j);
+    subplot(nRows, nRun, j);
     histogram(fr_plot, fr_edges, 'Normalization', 'probability', ...
         'FaceColor', [0.30 0.50 0.90], 'EdgeColor', [0.30 0.50 0.90]);
     title(stimTag{j}, 'Interpreter', 'none');
@@ -926,7 +1008,7 @@ for j = 1:nRun
     % ------------------------------------------------------------
     % Row 2: mean PSTH across units
     % ------------------------------------------------------------
-    subplot(5, nRun, nRun + j);
+    subplot(nRows, nRun, nRun + j);
     hold on
 
     valid_p = isfinite(mean_psth) & isfinite(sem_psth);
@@ -950,7 +1032,7 @@ for j = 1:nRun
     % ------------------------------------------------------------
     % Row 3: d-prime distribution
     % ------------------------------------------------------------
-    subplot(5, nRun, 2*nRun + j);
+    subplot(nRows, nRun, 2*nRun + j);
     histogram(dp_plot, dp_edges, 'Normalization', 'probability', ...
         'FaceColor', [0.25 0.60 0.90], 'EdgeColor', [0.25 0.60 0.90]);
     xlabel('d-prime');
@@ -963,7 +1045,7 @@ for j = 1:nRun
     % ------------------------------------------------------------
     % Row 4: Fano factor distribution
     % ------------------------------------------------------------
-    subplot(5, nRun, 3*nRun + j);
+    subplot(nRows, nRun, 3*nRun + j);
     histogram(ff_plot, ff_edges, 'Normalization', 'probability', ...
         'FaceColor', [0.20 0.70 0.50], 'EdgeColor', [0.20 0.70 0.50]);
     xlabel('Fano factor');
@@ -976,7 +1058,7 @@ for j = 1:nRun
     % ------------------------------------------------------------
     % Row 5: Rsc distribution
     % ------------------------------------------------------------
-    subplot(5, nRun, 4*nRun + j);
+    subplot(nRows, nRun, 4*nRun + j);
     histogram(rsc_plot, rsc_edges, 'Normalization', 'probability', ...
         'FaceColor', [0.15 0.65 0.70], 'EdgeColor', [0.15 0.65 0.70]);
     xlabel('R_{sc}');
@@ -993,6 +1075,75 @@ saveas(hfig, fullfile(ksDir, 'run_metrics_summary.png'));
 savefig(hfig, fullfile(ksDir, 'run_metrics_summary.fig'));
 close(hfig);
 end
+
+function plot_stim_duration_histogram(duration_s, sr_nidq, bin_ms)
+% Each valid trial contributes exactly once, regardless of condition or unit.
+duration_s = duration_s(isfinite(duration_s) & duration_s > 0);
+if isempty(duration_s)
+    axis off
+    text(0.5, 0.5, 'No valid trials', 'Units', 'normalized', ...
+        'HorizontalAlignment', 'center');
+    return;
+end
+
+% Times in duration_s are differences of NIDQ sample timestamps.
+% Recover the integer counts before scaling to ms to remove subtraction noise.
+sample_ms = 1000 / sr_nidq;
+duration_samples = round(duration_s(:) * sr_nidq);
+duration_ms = duration_samples * sample_ms;
+
+% Automatic bins are centered on individual NIDQ samples. Manual bins are
+% centered on multiples of the chosen width. Only the plot is binned.
+if isempty(bin_ms)
+    bin_ms = sample_ms;
+    bin_id = duration_samples;
+else
+    bin_ms = double(bin_ms);
+    bin_id = round(duration_ms / bin_ms);
+end
+
+first_bin = min(bin_id);
+last_bin = max(bin_id);
+% Avoid a dense vector of empty bins when an outlier is far from the peak.
+if last_bin - first_bin > 100000
+    edges_ms = unique([bin_id - 0.5; bin_id + 0.5])' * bin_ms;
+else
+    edges_ms = ((first_bin - 0.5):(last_bin + 0.5)) * bin_ms;
+end
+h = histogram(bin_id * bin_ms, edges_ms, 'Normalization', 'probability', ...
+    'FaceColor', [0.78 0.43 0.15], 'EdgeColor', [0.55 0.29 0.10]);
+xlabel('Stimulus duration (ms)');
+
+% Pad each run separately, even if every trial has exactly the same duration.
+if first_bin == last_bin
+    pad_ms = bin_ms;
+    tick_id = first_bin + (-1:1);
+else
+    pad_ms = max(0.4 * bin_ms, 0.05 * (edges_ms(end) - edges_ms(1)));
+    tick_id = unique([first_bin, round((first_bin + last_bin) / 2), last_bin]);
+end
+xlim([edges_ms(1) - pad_ms, edges_ms(end) + pad_ms]);
+xticks(tick_id * bin_ms);
+xtickformat('%.3f');
+
+% Compute statistics from the original sample counts, independent of bin width.
+min_ms = min(duration_ms);
+max_ms = max(duration_ms);
+stats = sprintf(['n = %d      Mean = %.3f ms\n' ...
+    'Max = %.3f ms      Min = %.3f ms\nRange = %.3f ms'], ...
+    numel(duration_ms), mean(duration_ms), max_ms, min_ms, max_ms - min_ms);
+label = text(0.98, 0.98, stats, 'Units', 'normalized', ...
+    'HorizontalAlignment', 'right', 'VerticalAlignment', 'top', ...
+    'FontSize', 9, 'Interpreter', 'none');
+
+% Keep the text above the tallest bar, including a single-bin distribution.
+bar_fraction = max(0.30, 0.93 - label.Extent(4));
+ylim([0, max(h.Values) / bar_fraction]);
+ticks = yticks;
+yticks(ticks(ticks <= 1));
+box off
+end
+
 
 function gk = make_gaussian_kernel(binSize, sigma)
 % Create a normalized Gaussian kernel.
