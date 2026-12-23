@@ -2,7 +2,7 @@
 
 **How do neural populations represent the motion across different textures?**
 
-Motion Clouds let us vary **motion direction** and **speed** independently of **texture orientation** and **spatial frequency (SF)**. With simultaneous recordings from V1 and MT, we can test whether motion coding is more invariant to texture in MT than in V1.
+Motion Clouds let us vary **motion direction** and **speed** independently of **texture orientation** and **spatial frequency (SF)**. With simultaneous recordings from V1 and MT, we can test compare representation between MT and V1.
 
 ## Current MATLAB workflow
 
